@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Chess.com Move Grader (Stockfish)
 // @namespace    chesscom-move-grader
-// @version      1.4.2
+// @version      1.4.3
 // @description  Grades every chess.com move (Brilliant, Great, Tricky, Best, Excellent, Good, Inaccuracy, Mistake, Miss, Blunder, Checkmate) with chess.com's own Stockfish 19 Lite WASM worker and shows review-style badge icons (hosted in Ojtek1/chess on GitHub) on the board. No square fills, no arrows.
 // @author       olliE
 // @match        *://*.chess.com/*
@@ -2238,6 +2238,10 @@ if (typeof define !== 'undefined')
     let bestSan = '';
     if (!isBest && bestUci) bestSan = uciToSan(job.beforeFen, bestUci);
 
+    // Best move for the side to move in the position AFTER the played move
+    // (i.e. what the next player should play). Used for the board arrow.
+    const nextBestUci = String(afterEval.bestMove || (after0.pv && after0.pv[0]) || '').toLowerCase();
+
     return {
       category,
       isBest,
@@ -2247,6 +2251,7 @@ if (typeof define !== 'undefined')
       // Engine's best move for this position (UCI). When the played move was
       // best, point the arrow at the played move itself.
       bestUci: (isBest && playedUci.length >= 4) ? playedUci : bestUci,
+      nextBestUci,
       lossWp,
       bestCp,
       moverAfterCp,
@@ -2259,7 +2264,6 @@ if (typeof define !== 'undefined')
   const state = { depth: 14, enabled: true, showBest: true };
 
   let els = null;
-  let displayedEntry = null;
   let toastTimer = null;
   let labelTimer = null;
   let badgeHoldEntry = null;
@@ -2412,11 +2416,19 @@ if (typeof define !== 'undefined')
     return 'M' + pts.map((p) => p[0].toFixed(1) + ' ' + p[1].toFixed(1)).join(' L') + ' Z';
   }
 
-  // Draws the best move for the graded entry currently shown on the board.
+  // Draws the best move for the CURRENT position (the side that is to move
+  // right now) as an arrow. After a move is graded this is the engine's
+  // best reply for the opponent; for the starting position it comes from a
+  // hint search on the initial FEN (see requestBestForEntry).
   function refreshBestArrow() {
     if (!els || !els.arrow) return;
-    const entry = displayedEntry;
-    const uci = entry && entry.grade && entry.grade.bestUci ? String(entry.grade.bestUci) : '';
+    const latest = lineStates.length ? lineStates[lineStates.length - 1] : null;
+    let uci = '';
+    if (latest && !latest.pending) {
+      if (latest.bestNextUci) uci = String(latest.bestNextUci);
+      else if (latest.grade && latest.grade.nextBestUci) uci = String(latest.grade.nextBestUci);
+      if (latest.grade && (latest.grade.isDraw || latest.grade.category === 'Checkmate')) uci = '';
+    }
     if (!state.showBest || uci.length < 4) { hideBestArrow(); return; }
     const fromRect = rectForSquare(squareClassOf(uci.slice(0, 2)));
     const toRect = rectForSquare(squareClassOf(uci.slice(2, 4)));
@@ -2432,6 +2444,30 @@ if (typeof define !== 'undefined')
     els.arrow.classList.add('cmg-arrow-visible');
   }
 
+  // Searches a state entry's position (used for the starting position, which
+  // has no played move / grade job of its own) and stores the best move for
+  // the side to move so the arrow can show it.
+  function requestBestForEntry(entry) {
+    if (!entry || entry.bestNextUci || entry.bestPending || entry.pending) return;
+    entry.bestPending = true;
+    const token = gameToken;
+    const fen = entry.fen;
+    const depth = state.depth;
+    gradeChain = gradeChain
+      .then(async () => {
+        try {
+          if (token !== gameToken) return;
+          const ok = await ensureEngine();
+          if (!ok || token !== gameToken) return;
+          const res = await getEval(fen, 1, depth);
+          const bm = String(res && (res.bestMove || (res.lines && res.lines[0] && res.lines[0].pv && res.lines[0].pv[0])) || '').toLowerCase();
+          if (bm.length >= 4) entry.bestNextUci = bm;
+        } catch (e) { /* hint is optional */ }
+      })
+      .catch(() => {})
+      .then(() => { entry.bestPending = false; });
+  }
+
   function cancelBadgeHold() {
     if (badgeHoldTimer) { clearTimeout(badgeHoldTimer); badgeHoldTimer = null; }
     badgeHoldEntry = null;
@@ -2443,7 +2479,6 @@ if (typeof define !== 'undefined')
     if (els.badgeLabel) els.badgeLabel.classList.remove('cmg-label-show');
     if (labelTimer) { clearTimeout(labelTimer); labelTimer = null; }
     cancelBadgeHold();
-    displayedEntry = null;
     hideBestArrow();
   }
 
@@ -2505,7 +2540,6 @@ if (typeof define !== 'undefined')
     els.badgeLabel.style.background = meta.color;
     els.badgeLabel.style.color = meta.dark ? '#1f1e1c' : '#ffffff';
     els.badge.classList.add('cmg-badge-visible');
-    displayedEntry = entry;
     refreshBestArrow();
 
     if (fresh) {
@@ -2814,7 +2848,7 @@ if (typeof define !== 'undefined')
     const status = el('span', { id: 'cmg-status', className: 'cmg-status', textContent: 'starting...' });
     const collapse = el('button', { id: 'cmg-collapse', type: 'button', title: 'Collapse', textContent: '-' });
     const header = el('div', { id: 'cmg-header' }, [
-      el('span', { id: 'cmg-title', title: 'Chess.com Move Grader', textContent: 'Move Grader v1.4.2' }),
+      el('span', { id: 'cmg-title', title: 'Chess.com Move Grader', textContent: 'Move Grader v1.4.3' }),
       status,
       collapse
     ]);
@@ -2833,7 +2867,7 @@ if (typeof define !== 'undefined')
     const controls = el('div', { id: 'cmg-controls' }, [
       el('label', null, [document.createTextNode('Depth '), depthSel]),
       el('label', null, [enabledCb, document.createTextNode('Grade moves')]),
-      el('label', { title: 'Draw an arrow showing the best move for the graded move' }, [showBestCb, document.createTextNode('Show best')]),
+      el('label', { title: 'Draw an arrow showing the best move for the player to move' }, [showBestCb, document.createTextNode('Show best')]),
       clearBtn
     ]);
     const list = el('div', { id: 'cmg-list' });
@@ -3048,6 +3082,8 @@ if (typeof define !== 'undefined')
       } catch (e) { /* ignore */ }
     }
     clearGrades();
+    // Show the best move for the side to move (White) from the start.
+    if (lineStates.length) requestBestForEntry(lineStates[0]);
   }
 
   function formatMoveNoText(ply, color) {
@@ -3074,6 +3110,9 @@ if (typeof define !== 'undefined')
     // opponent's instant reply/premove does not wipe it before it is seen.
     if (prevEntry && prevEntry.grade) showGradedBadgeTemporarily(prevEntry, false);
     else hideBadge();
+    // With grading disabled the entry has no grade job, so ask the engine for
+    // the best move of this new position directly (the arrow).
+    if (!state.enabled) requestBestForEntry(stateEntry);
 
     let materialBefore = 0, materialAfter = 0, legalCount = 0;
     try {
