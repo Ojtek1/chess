@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Chess.com Move Grader (Stockfish)
 // @namespace    chesscom-move-grader
-// @version      1.4.0
+// @version      1.4.1
 // @description  Grades every chess.com move (Brilliant, Great, Tricky, Best, Excellent, Good, Inaccuracy, Mistake, Miss, Blunder, Checkmate) with chess.com's own Stockfish 19 Lite WASM worker and shows review-style badge icons (hosted in Ojtek1/chess on GitHub) on the board. No square fills, no arrows.
 // @author       olliE
 // @match        *://*.chess.com/*
@@ -2733,7 +2733,7 @@ if (typeof define !== 'undefined')
     const status = el('span', { id: 'cmg-status', className: 'cmg-status', textContent: 'starting...' });
     const collapse = el('button', { id: 'cmg-collapse', type: 'button', title: 'Collapse', textContent: '-' });
     const header = el('div', { id: 'cmg-header' }, [
-      el('span', { id: 'cmg-title', title: 'Chess.com Move Grader', textContent: 'Move Grader v1.4' }),
+      el('span', { id: 'cmg-title', title: 'Chess.com Move Grader', textContent: 'Move Grader v1.4.1' }),
       status,
       collapse
     ]);
@@ -2758,10 +2758,6 @@ if (typeof define !== 'undefined')
     const toast = el('div', { id: 'cmg-toast' });
 
     const badgeIcon = el('div', { id: 'cmg-badge-icon' });
-    const badgeIconSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    badgeIconSvg.setAttribute('viewBox', '0 0 24 24');
-    badgeIconSvg.setAttribute('aria-hidden', 'true');
-    badgeIcon.appendChild(badgeIconSvg);
     const badgeLabel = el('div', { id: 'cmg-badge-label' });
     const badge = el('div', { id: 'cmg-badge' }, [badgeIcon, badgeLabel]);
 
@@ -2784,7 +2780,7 @@ if (typeof define !== 'undefined')
 
     els = {
       panel, header, status, collapse, depthSel, enabledCb, clearBtn, list, toast,
-      badge, badgeIcon: badgeIconSvg, badgeLabel
+      badge, badgeIcon, badgeLabel
     };
     ensureEmpty();
   }
