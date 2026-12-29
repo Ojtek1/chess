@@ -1,6 +1,8 @@
 ﻿# Chess.com Move Grader (Stockfish)
 
-Tampermonkey userscript that grades every chess.com move (Brilliant, Great, Tricky, Best, Excellent, Good, Inaccuracy, Mistake, Miss, Blunder, Forced, Checkmate) using chess.com's own Stockfish 19 Lite WASM worker and shows a chess.com Game Review style badge on the destination square. No square fills, no arrows.
+Tampermonkey userscript that grades every chess.com move (Brilliant, Great, Tricky, Best, Excellent, Good, Inaccuracy, Mistake, Miss, Blunder, Forced, Checkmate) using chess.com's own Stockfish 19 Lite WASM worker and shows a chess.com Game Review style badge on the destination square. No square fills.
+
+While a graded badge is on screen, a green arrow shows the engine's best move for that position (toggle **Show best** in the panel; on by default). The panel row and toast also name the best move when the played move was not the best.
 
 ## Install
 

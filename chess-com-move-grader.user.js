@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Chess.com Move Grader (Stockfish)
 // @namespace    chesscom-move-grader
-// @version      1.4.1
+// @version      1.4.2
 // @description  Grades every chess.com move (Brilliant, Great, Tricky, Best, Excellent, Good, Inaccuracy, Mistake, Miss, Blunder, Checkmate) with chess.com's own Stockfish 19 Lite WASM worker and shows review-style badge icons (hosted in Ojtek1/chess on GitHub) on the board. No square fills, no arrows.
 // @author       olliE
 // @match        *://*.chess.com/*
@@ -2244,6 +2244,9 @@ if (typeof define !== 'undefined')
       isDraw: !!job.draw,
       evalText: formatEvalText(job, after0.score, moverAfterCp),
       bestSan,
+      // Engine's best move for this position (UCI). When the played move was
+      // best, point the arrow at the played move itself.
+      bestUci: (isBest && playedUci.length >= 4) ? playedUci : bestUci,
       lossWp,
       bestCp,
       moverAfterCp,
@@ -2253,9 +2256,10 @@ if (typeof define !== 'undefined')
 
   // --------------------------------------------------------------- UI state
 
-  const state = { depth: 14, enabled: true };
+  const state = { depth: 14, enabled: true, showBest: true };
 
   let els = null;
+  let displayedEntry = null;
   let toastTimer = null;
   let labelTimer = null;
   let badgeHoldEntry = null;
@@ -2339,16 +2343,28 @@ if (typeof define !== 'undefined')
     const file = parseInt(sqClass[0], 10) - 1;
     const rank = parseInt(sqClass[1], 10) - 1;
 
+    // Orientation: chess.com sets .flipped on the board for black's view; if
+    // not present, vote using several pieces (never trust a single piece on
+    // the d/e file, which looks identical either way).
     let flipped = false;
     try {
-      const any = board.querySelector('.piece[class*="square-"]');
-      const m = any && /square-(\d)(\d)/.exec(any.className || '');
-      if (any && m) {
-        const r = any.getBoundingClientRect();
-        const expectedFile = parseInt(m[1], 10) - 1;
-        const cx = (r.left + r.width / 2 - br.left) / br.width;
-        const expectedWhiteX = (expectedFile + 0.5) / 8;
-        flipped = Math.abs(cx - expectedWhiteX) > 0.25;
+      if (board.classList && board.classList.contains('flipped')) {
+        flipped = true;
+      } else {
+        let devW = 0, devB = 0, n = 0;
+        const pieces = board.querySelectorAll('.piece[class*="square-"]');
+        for (const p of pieces) {
+          const m = /(?:^|\s)square-(\d)(\d)(?:\s|$)/.exec(p.className || '');
+          if (!m) continue;
+          const r = p.getBoundingClientRect();
+          if (r.width <= 0) continue;
+          const f = parseInt(m[1], 10) - 1;
+          const cx = (r.left + r.width / 2 - br.left) / br.width;
+          devW += Math.abs(cx - (f + 0.5) / 8);
+          devB += Math.abs(cx - (7 - f + 0.5) / 8);
+          if (++n >= 10) break;
+        }
+        if (n > 0) flipped = devB < devW;
       }
     } catch (e) { /* default white orientation */ }
 
@@ -2358,6 +2374,62 @@ if (typeof define !== 'undefined')
     const left = br.left + col * sq;
     const top = br.top + row * sq;
     return { left, top, width: sq, height: sq, right: left + sq, bottom: top + sq };
+  }
+
+  // ------------------------------------------------------ best-move arrow
+
+  function hideBestArrow() {
+    if (!els || !els.arrow) return;
+    els.arrow.classList.remove('cmg-arrow-visible');
+  }
+
+  // Builds a chess.com-style arrow polygon: quiet shaft, wide head, in the
+  // same colour as chess.com's analysis arrows.
+  function arrowPath(x1, y1, x2, y2, sq) {
+    const dx = x2 - x1, dy = y2 - y1;
+    const len = Math.hypot(dx, dy);
+    if (len < 2) return '';
+    const ux = dx / len, uy = dy / len;
+    const px = -uy, py = ux;
+    const shaft = Math.max(5, sq * 0.16);
+    const h = shaft / 2;
+    const sx = x1 + ux * sq * 0.30, sy = y1 + uy * sq * 0.30;
+    const tipX = x2 - ux * sq * 0.14, tipY = y2 - uy * sq * 0.14;
+    const avail = Math.hypot(tipX - sx, tipY - sy);
+    if (avail < 4) return '';
+    const headLen = Math.min(avail * 0.55, sq * 0.42);
+    const headHalf = Math.max(shaft * 1.05, sq * 0.18);
+    const baseX = tipX - ux * headLen, baseY = tipY - uy * headLen;
+    const pts = [
+      [sx + px * h, sy + py * h],
+      [baseX + px * h, baseY + py * h],
+      [baseX + px * headHalf, baseY + py * headHalf],
+      [tipX, tipY],
+      [baseX - px * headHalf, baseY - py * headHalf],
+      [baseX - px * h, baseY - py * h],
+      [sx - px * h, sy - py * h]
+    ];
+    return 'M' + pts.map((p) => p[0].toFixed(1) + ' ' + p[1].toFixed(1)).join(' L') + ' Z';
+  }
+
+  // Draws the best move for the graded entry currently shown on the board.
+  function refreshBestArrow() {
+    if (!els || !els.arrow) return;
+    const entry = displayedEntry;
+    const uci = entry && entry.grade && entry.grade.bestUci ? String(entry.grade.bestUci) : '';
+    if (!state.showBest || uci.length < 4) { hideBestArrow(); return; }
+    const fromRect = rectForSquare(squareClassOf(uci.slice(0, 2)));
+    const toRect = rectForSquare(squareClassOf(uci.slice(2, 4)));
+    if (!fromRect || !toRect || fromRect.width <= 0 || toRect.width <= 0) { hideBestArrow(); return; }
+    const sq = Math.max(12, fromRect.width, toRect.width);
+    const d = arrowPath(
+      fromRect.left + fromRect.width / 2, fromRect.top + fromRect.height / 2,
+      toRect.left + toRect.width / 2, toRect.top + toRect.height / 2,
+      sq
+    );
+    if (!d) { hideBestArrow(); return; }
+    els.arrowPath.setAttribute('d', d);
+    els.arrow.classList.add('cmg-arrow-visible');
   }
 
   function cancelBadgeHold() {
@@ -2371,6 +2443,8 @@ if (typeof define !== 'undefined')
     if (els.badgeLabel) els.badgeLabel.classList.remove('cmg-label-show');
     if (labelTimer) { clearTimeout(labelTimer); labelTimer = null; }
     cancelBadgeHold();
+    displayedEntry = null;
+    hideBestArrow();
   }
 
   // Paints the circular board badge: coloured disc shows at once (so it is
@@ -2431,6 +2505,8 @@ if (typeof define !== 'undefined')
     els.badgeLabel.style.background = meta.color;
     els.badgeLabel.style.color = meta.dark ? '#1f1e1c' : '#ffffff';
     els.badge.classList.add('cmg-badge-visible');
+    displayedEntry = entry;
+    refreshBestArrow();
 
     if (fresh) {
       els.badge.classList.remove('cmg-badge-pop');
@@ -2708,7 +2784,12 @@ if (typeof define !== 'undefined')
 .cmg-badge-checkmate { background: #ec6250; }
 .cmg-badge-draw { background: #4a4642; }
 
-/* Review-style board badge: circle icon + optional name pill. No square fills, no arrows. */
+/* Best-move arrow (shown while a graded badge is on screen). */
+#cmg-best-arrow { position: fixed; left: 0; top: 0; width: 100vw; height: 100vh; z-index: 2147482985; pointer-events: none; overflow: visible; display: none; }
+#cmg-best-arrow.cmg-arrow-visible { display: block; }
+#cmg-best-arrow path { fill: #15781b; fill-opacity: .84; stroke: #15781b; stroke-opacity: .84; stroke-width: 4; stroke-linejoin: round; }
+
+/* Review-style board badge: circle icon + optional name pill. No square fills. */
 #cmg-badge { position: fixed; left: 0; top: 0; display: none; z-index: 2147482990; pointer-events: none; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif; }
 #cmg-badge.cmg-badge-visible { display: block; }
 #cmg-badge-icon { position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; border-radius: 50%; overflow: hidden; background: #6f9f45; color: #fff; box-shadow: 0 2px 6px rgba(0,0,0,.55), 0 0 0 2px rgba(255,255,255,.92); box-sizing: border-box; }
@@ -2733,7 +2814,7 @@ if (typeof define !== 'undefined')
     const status = el('span', { id: 'cmg-status', className: 'cmg-status', textContent: 'starting...' });
     const collapse = el('button', { id: 'cmg-collapse', type: 'button', title: 'Collapse', textContent: '-' });
     const header = el('div', { id: 'cmg-header' }, [
-      el('span', { id: 'cmg-title', title: 'Chess.com Move Grader', textContent: 'Move Grader v1.4.1' }),
+      el('span', { id: 'cmg-title', title: 'Chess.com Move Grader', textContent: 'Move Grader v1.4.2' }),
       status,
       collapse
     ]);
@@ -2746,10 +2827,13 @@ if (typeof define !== 'undefined')
     }
     const enabledCb = el('input', { type: 'checkbox', id: 'cmg-enabled' });
     enabledCb.checked = true;
+    const showBestCb = el('input', { type: 'checkbox', id: 'cmg-showbest' });
+    showBestCb.checked = true;
     const clearBtn = el('button', { id: 'cmg-clear', type: 'button', textContent: 'Clear' });
     const controls = el('div', { id: 'cmg-controls' }, [
       el('label', null, [document.createTextNode('Depth '), depthSel]),
       el('label', null, [enabledCb, document.createTextNode('Grade moves')]),
+      el('label', { title: 'Draw an arrow showing the best move for the graded move' }, [showBestCb, document.createTextNode('Show best')]),
       clearBtn
     ]);
     const list = el('div', { id: 'cmg-list' });
@@ -2761,7 +2845,13 @@ if (typeof define !== 'undefined')
     const badgeLabel = el('div', { id: 'cmg-badge-label' });
     const badge = el('div', { id: 'cmg-badge' }, [badgeIcon, badgeLabel]);
 
-    document.body.append(panel, toast, badge);
+    const arrowPathEl = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    const arrow = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    arrow.setAttribute('id', 'cmg-best-arrow');
+    arrow.setAttribute('aria-hidden', 'true');
+    arrow.appendChild(arrowPathEl);
+
+    document.body.append(panel, toast, badge, arrow);
 
     collapse.addEventListener('click', () => {
       panel.classList.toggle('cmg-collapsed');
@@ -2772,6 +2862,7 @@ if (typeof define !== 'undefined')
       updateStatusIdle();
     });
     enabledCb.addEventListener('change', () => { state.enabled = enabledCb.checked; });
+    showBestCb.addEventListener('change', () => { state.showBest = showBestCb.checked; refreshBestArrow(); });
     clearBtn.addEventListener('click', clearGrades);
     panel.addEventListener('keydown', (e) => e.stopPropagation());
     panel.addEventListener('keyup', (e) => e.stopPropagation());
@@ -2779,8 +2870,8 @@ if (typeof define !== 'undefined')
     makeDraggable(panel, header);
 
     els = {
-      panel, header, status, collapse, depthSel, enabledCb, clearBtn, list, toast,
-      badge, badgeIcon, badgeLabel
+      panel, header, status, collapse, depthSel, enabledCb, showBestCb, clearBtn, list, toast,
+      badge, badgeIcon, badgeLabel, arrow, arrowPath: arrowPathEl
     };
     ensureEmpty();
   }
@@ -3061,6 +3152,7 @@ if (typeof define !== 'undefined')
     const p = readPlacement();
     if (!p) return;
     updateBoardBadge(false);
+    refreshBestArrow();
     const now = performance.now();
 
     if (p !== lastRead) {
